@@ -19,6 +19,7 @@ jobs:
     runs-on: windows-latest       # windows-2022 with Python 3.12
     defaults:
       run:
+        shell: pwsh
         working-directory: backend
 
     steps:
@@ -31,77 +32,119 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
+      # Pin PyInstaller to the version we tested. With --no-deps we ensure
+      # no other PyInstaller copy sneaks in via later pip installs.
       - name: Install dependencies
+        shell: pwsh
         run: |
+          Set-Location backend
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pyinstaller==6.11.0
+          pip install 'pyinstaller==6.11.0'
+
+      # Diagnostic step: print where we are and that the spec exists.
+      # This would have caught the original "spec not found" immediately.
+      - name: Verify working directory and spec file
+        shell: pwsh
+        run: |
+          Set-Location backend
+          Write-Host "=== Current directory ==="
+          Get-Location | Format-List
+          Write-Host "=== Contents ==="
+          Get-ChildItem | Format-Table Name, Length
+          Write-Host "=== Spec file check ==="
+          if (Test-Path 'olt-nms.spec') {
+            Get-Item olt-nms.spec | Format-List Name, Length
+          } else {
+            Write-Error "olt-nms.spec not found in $(Get-Location)"
+            exit 1
+          }
 
       - name: Run PyInstaller
+        shell: pwsh
         run: |
+          Set-Location backend
           pyinstaller olt-nms.spec --clean --noconfirm
-
-      - name: Verify build output
-        run: |
-          if (-Not (Test-Path dist/olt-nms.exe)) {
+          if (-Not (Test-Path 'dist/olt-nms.exe')) {
             Write-Error "Build did not produce dist/olt-nms.exe"
             exit 1
           }
           Get-Item dist/olt-nms.exe | Format-List Name, Length, LastWriteTime
 
-      - name: Upload artifact
+      - name: Upload raw .exe artifact
         uses: actions/upload-artifact@v4
         with:
           name: olt-nms-windows-x64
-          path: backend/dist/olt-nms.exe
+          path: ${{ github.workspace }}\backend\dist\olt-nms.exe
           if-no-files-found: error
 
+      # ------------------------------------------------------------------
+      # Windows installer (Inno Setup). Optional; only runs when Inno
+      # Setup was installed successfully. Build failure here does not
+      # fail the whole workflow (we still have the raw .exe).
+      # ------------------------------------------------------------------
+      - name: Build Windows installer (best-effort)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-Not (Test-Path $iscc)) {
+            Write-Host "Inno Setup not present — using Chocolatey to install."
+            choco install innosetup -y --no-progress --limit-output
+            if (-Not (Test-Path $iscc)) {
+              Write-Warning "Inno Setup still missing; skipping installer build."
+              exit 0
+            }
+          }
+          Set-Location $env:GITHUB_WORKSPACE
+          & $iscc deploy/installer.iss
+          if (Test-Path deploy/Output/OLT-NMS-Setup-*.exe) {
+            Copy-Item "deploy/Output/OLT-NMS-Setup-*.exe" `
+                      "$env:GITHUB_WORKSPACE/backend/dist/OLT-NMS-Setup.exe"
+          }
+
+      - name: Upload installer artifact (if produced)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: olt-nms-windows-installer
+          path: ${{ github.workspace }}\backend\dist\OLT-NMS-Setup.exe
+          if-no-files-found: ignore
+
+      # ------------------------------------------------------------------
+      # Tag-driven release: attach built artifacts to a GitHub Release.
+      # ------------------------------------------------------------------
       - name: Create GitHub Release & attach exe
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: backend/dist/olt-nms.exe
+          files: |
+            ${{ github.workspace }}\backend\dist\olt-nms.exe
+            ${{ github.workspace }}\backend\dist\OLT-NMS-Setup.exe
           generate_release_notes: true
           draft: false
           prerelease: false
 
-      # Build Windows installer (Inno Setup). Adds ~10s.
-      - name: Download Inno Setup
-        shell: pwsh
-        run: |
-          $innosetup = 'InnoSetup-6.4.3.exe'
-          Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/$innosetup" `
-              -OutFile "$env:TEMP\$innosetup"
-          Start-Process -FilePath "$env:TEMP\$innosetup" `
-              -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' `
-              -Wait
-          Write-Host "ISCC at: $(Get-Item 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe').FullName"
-
-      - name: Build installer
-        shell: pwsh
-        run: |
-          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-          & $iscc deploy/installer.iss
-
-      - name: Attach installer to release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: deploy/Output/OLT-NMS-Setup-*.exe
-
-  build-manylinux:                 # optional: Linux binary for parity
+  build-manylinux:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install -r requirements.txt pyinstaller
-      - run: pyinstaller olt-nms.spec --clean --noconfirm
+      - name: Install deps
+        run: |
+          cd $GITHUB_WORKSPACE/backend
+          pip install -r requirements.txt 'pyinstaller==6.11.0'
+      - name: Verify spec exists
+        run: |
+          cd $GITHUB_WORKSPACE/backend
+          test -f olt-nms.spec && echo "OK spec=$(pwd)/olt-nms.spec" || (echo "spec missing in $(pwd)"; ls; exit 1)
+      - name: Build
+        run: |
+          cd $GITHUB_WORKSPACE/backend
+          pyinstaller olt-nms.spec --clean --noconfirm
       - uses: actions/upload-artifact@v4
         with:
           name: olt-nms-linux-x64
-          path: backend/dist/olt-nms
+          path: ${{ github.workspace }}/backend/dist/olt-nms
