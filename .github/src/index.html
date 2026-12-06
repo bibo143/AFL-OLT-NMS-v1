@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>OLT Monitoring Console</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">OLT</span>
+      <span class="title">Monitoring Console</span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-view="overview">Overview</button>
+      <button class="tab" data-view="devices">Devices</button>
+      <button class="tab" data-view="ports">PON Ports</button>
+      <button class="tab" data-view="onus">ONUs</button>
+      <button class="tab" data-view="alarms">Alarms</button>
+      <button class="tab" data-view="topology">Topology</button>
+    </nav>
+    <div class="status">
+      <span id="conn" class="badge ok">LIVE</span>
+      <span id="user-badge" class="muted"></span>
+      <button id="logout-btn" style="display:none">Sign out</button>
+      <span id="clock" class="clock"></span>
+    </div>
+  </header>
+
+  <main id="view" class="view">
+    <!-- Overview -->
+    <section class="page" data-page="overview">
+      <h1>Fleet Overview</h1>
+      <div class="kpis">
+        <div class="kpi"><div class="kpi-label">OLTs</div><div class="kpi-value" id="kpi-olts">0</div><div class="kpi-sub" id="kpi-olts-sub">-</div></div>
+        <div class="kpi"><div class="kpi-label">PON Ports</div><div class="kpi-value" id="kpi-ports">0</div><div class="kpi-sub" id="kpi-ports-sub">-</div></div>
+        <div class="kpi"><div class="kpi-label">ONUs</div><div class="kpi-value" id="kpi-onus">0</div><div class="kpi-sub" id="kpi-onus-sub">-</div></div>
+        <div class="kpi"><div class="kpi-label">Online %</div><div class="kpi-value" id="kpi-online">0%</div><div class="kpi-sub" id="kpi-online-sub">-</div></div>
+        <div class="kpi alert"><div class="kpi-label">Active Alarms</div><div class="kpi-value" id="kpi-alarms">0</div><div class="kpi-sub" id="kpi-alarms-sub">-</div></div>
+        <div class="kpi"><div class="kpi-label">Uplink</div><div class="kpi-value" id="kpi-uplink">0 Gbps</div><div class="kpi-sub" id="kpi-uplink-sub">-</div></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head"><h2>Optical RX Health Heatmap</h2><span class="muted">dBm, per PON card</span></div>
+          <div id="heatmap" class="heatmap"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>Fleet Throughput</h2><span class="muted">last 60s, aggregated</span></div>
+          <canvas id="thrChart" height="180"></canvas>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Top Alarms</h2><span class="muted">most recent &amp; severe</span></div>
+        <table class="table compact" id="topAlarmsTable">
+          <thead><tr><th>Time</th><th>OLT</th><th>Object</th><th>Severity</th><th>Message</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Devices -->
+    <section class="page hidden" data-page="devices">
+      <h1>Devices</h1>
+      <div class="filter-row">
+        <label>OLT:
+          <select id="oltSelect"></select>
+        </label>
+        <label><input type="checkbox" id="onlyOffline" /> Only show issues</label>
+      </div>
+      <div id="chassis" class="chassis"></div>
+    </section>
+
+    <!-- Ports -->
+    <section class="page hidden" data-page="ports">
+      <h1>PON Ports</h1>
+      <div class="filter-row">
+        <label>OLT:
+          <select id="portOltSelect"></select>
+        </label>
+        <label>Card:
+          <select id="portSlotSelect"></select>
+        </label>
+        <label><input type="checkbox" id="onlyWarnPorts" /> Only warn/fail</label>
+      </div>
+      <table class="table" id="portsTable">
+        <thead><tr>
+          <th>Slot</th><th>Port</th><th>State</th><th>ONUs</th>
+          <th>TX dBm</th><th>RX dBm</th><th>Distance km</th><th>Usage</th><th>Status</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <!-- ONUs -->
+    <section class="page hidden" data-page="onus">
+      <h1>ONUs (ONT/ONU CPE)</h1>
+      <div class="filter-row">
+        <label>OLT: <select id="onuOltSelect"></select></label>
+        <label>Port: <select id="onuPortSelect"></select></label>
+        <label>Status:
+          <select id="onuStatusSelect">
+            <option value="">All</option><option>online</option><option>offline</option><option>degraded</option>
+          </select>
+        </label>
+        <input id="onuSearch" type="search" placeholder="Search serial or name..." />
+      </div>
+      <table class="table" id="onusTable">
+        <thead><tr>
+          <th>ONU ID</th><th>Serial</th><th>Name</th><th>Port</th>
+          <th>RX dBm</th><th>Status</th><th>Up Mbps</th><th>Down Mbps</th><th>Uptime</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+<div class="pager"><span id="onuPagerInfo"></span><button id="onuPrev">Prev</button><button id="onuNext">Next</button></div>
+    </section>
+
+    <!-- Alarms -->
+    <section class="page hidden" data-page="alarms">
+      <h1>Alarms</h1>
+      <div class="filter-row">
+        <label>Severity:
+          <select id="almSev">
+            <option value="">All</option><option value="critical">Critical</option>
+            <option value="major">Major</option><option value="minor">Minor</option><option value="warning">Warning</option>
+          </select>
+        </label>
+        <label>State:
+          <select id="almState">
+            <option value="active">Active</option><option value="cleared">Cleared</option><option value="">All</option>
+          </select>
+        </label>
+        <button id="almExport">Export CSV</button>
+      </div>
+      <table class="table" id="alarmsTable">
+        <thead><tr>
+          <th>Time</th><th>Severity</th><th>State</th><th>OLT</th><th>Object</th><th>Type</th><th>Message</th><th>Actions</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <!-- Topology -->
+    <section class="page hidden" data-page="topology">
+      <h1>Topology</h1>
+      <div class="filter-row">
+        <label>OLT: <select id="topOltSelect"></select></label>
+        <label>Port: <select id="topPortSelect"></select></label>
+      </div>
+      <svg id="topoSvg" class="topo"></svg>
+    </section>
+  </main>
+
+  <script src="data.js"></script>
+  <script src="api.js"></script>
+  <script src="login.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

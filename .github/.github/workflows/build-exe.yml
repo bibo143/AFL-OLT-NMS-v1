@@ -1,0 +1,161 @@
+name: Build Windows .exe
+
+on:
+  push:
+    tags:
+      - 'v*'                       # any v1.0.0, v0.5.2, etc.
+    branches:
+      - main                       # also build on main pushes for smoke test
+  workflow_dispatch:               # manual trigger from Actions tab
+    inputs:
+      tag:
+        description: 'Tag bump (e.g. v0.2.0). Leave blank to skip release.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+# Resolve ${{ github.workspace }} once so we can keep commands short.
+env:
+  REPO_ROOT: ${{ github.workspace }}
+  BACKEND_DIR: ${{ github.workspace }}\backend
+
+jobs:
+  build:
+    runs-on: windows-latest       # windows-2022 with Python 3.11 on hostedtoolcache
+    defaults:
+      run:
+        # Match GitHub-hosted runner convention. Each step explicitly cd's.
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Print workspace layout (debug)
+        shell: pwsh
+        env:
+          ROOT: ${{ github.workspace }}
+        run: |
+          Write-Host "GITHUB_WORKSPACE = $env:GITHUB_WORKSPACE"
+          Get-ChildItem $env:GITHUB_WORKSPACE -Force | Format-Table Name, Length
+          if (Test-Path "$env:GITHUB_WORKSPACE\backend\olt-nms.spec") {
+            Write-Host "Spec found at: $env:GITHUB_WORKSPACE\backend\olt-nms.spec"
+          } else {
+            Write-Error "Spec NOT found. Available paths:"
+            Get-ChildItem $env:GITHUB_WORKSPACE -Recurse -Depth 3 -Filter '*.spec' | Format-Table FullName
+            exit 1
+          }
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r "$env:GITHUB_WORKSPACE\backend\requirements.txt"
+          pip install 'pyinstaller==6.11.0'
+
+      # Run PyInstaller using absolute paths so we are immune to CWD surprises.
+      - name: Run PyInstaller
+        shell: pwsh
+        run: |
+          $backend = "$env:GITHUB_WORKSPACE\backend"
+          Set-Location $backend
+          Write-Host "Now in: $(Get-Location)"
+          if (-Not (Test-Path "$backend\olt-nms.spec")) {
+            Write-Error "Missing $backend\olt-nms.spec"
+            exit 1
+          }
+          pyinstaller "$backend\olt-nms.spec" --clean --noconfirm
+          if (-Not (Test-Path "$backend\dist\olt-nms.exe")) {
+            Write-Error "Build did not produce $backend\dist\olt-nms.exe"
+            exit 1
+          }
+          Get-Item "$backend\dist\olt-nms.exe" | Format-List Name, Length, LastWriteTime
+
+      - name: Upload raw .exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: olt-nms-windows-x64
+          path: ${{ env.BACKEND_DIR }}\dist\olt-nms.exe
+          if-no-files-found: error
+
+      # ------------------------------------------------------------------
+      # Windows installer (Inno Setup). Optional; only runs when Inno
+      # Setup was installed successfully. Build failure here does not
+      # fail the whole workflow (we still have the raw .exe).
+      # ------------------------------------------------------------------
+      - name: Build Windows installer (best-effort)
+        shell: pwsh
+        continue-on-error: true
+        env:
+          CHOCO_PATH: C:\ProgramData\chocolatey\bin\choco.exe
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-Not (Test-Path $iscc)) {
+            Write-Host "Inno Setup not present — installing via Chocolatey."
+            if (-Not (Test-Path $env:CHOCO_PATH)) {
+              Write-Warning "Chocolatey not available; skipping installer build."
+              exit 0
+            }
+            & $env:CHOCO_PATH install innosetup -y --no-progress --limit-output
+            if (-Not (Test-Path $iscc)) {
+              Write-Warning "Inno Setup install failed; skipping installer build."
+              exit 0
+            }
+          }
+          & $iscc "$env:GITHUB_WORKSPACE\deploy\installer.iss"
+          if (Test-Path "$env:GITHUB_WORKSPACE\deploy\Output\OLT-NMS-Setup-*.exe") {
+            $installer = Get-Item "$env:GITHUB_WORKSPACE\deploy\Output\OLT-NMS-Setup-*.exe" | Select-Object -First 1
+            Copy-Item $installer.FullName "$env:GITHUB_WORKSPACE\backend\dist\OLT-NMS-Setup.exe"
+            Write-Host "Installer at: $($installer.FullName)"
+          }
+
+      - name: Upload installer artifact (if produced)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: olt-nms-windows-installer
+          path: ${{ env.BACKEND_DIR }}\dist\OLT-NMS-Setup.exe
+          if-no-files-found: ignore
+
+      # ------------------------------------------------------------------
+      # Tag-driven release: attach built artifacts to a GitHub Release.
+      # ------------------------------------------------------------------
+      - name: Create GitHub Release & attach artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.BACKEND_DIR }}\dist\olt-nms.exe
+            ${{ env.BACKEND_DIR }}\dist\OLT-NMS-Setup.exe
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+
+  build-manylinux:
+    runs-on: ubuntu-latest
+    env:
+      BACKEND_DIR: ${{ github.workspace }}/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install deps
+        run: pip install -r "$BACKEND_DIR/requirements.txt" 'pyinstaller==6.11.0'
+      - name: Verify spec exists
+        run: test -f "$BACKEND_DIR/olt-nms.spec" || (ls -la "$BACKEND_DIR"; exit 1)
+      - name: Build
+        run: cd "$BACKEND_DIR" && pyinstaller olt-nms.spec --clean --noconfirm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: olt-nms-linux-x64
+          path: ${{ env.BACKEND_DIR }}/dist/olt-nms
